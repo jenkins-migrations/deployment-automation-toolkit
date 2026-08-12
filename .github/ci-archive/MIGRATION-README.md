@@ -79,7 +79,7 @@ Configure these under **Settings → Secrets and variables → Actions → Varia
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DOCKER_REGISTRY` | none (`registry.example.com` in the Sonar workflow) | Container registry hostname. Must be set for image push to work. |
+| `DOCKER_REGISTRY` | `registry.example.com` | Container registry hostname. Must be set to the real registry for image push to work. |
 | `IMAGE_NAME` | `myapp` | Image name used by `nodejs-build-deploy.yml`. |
 | `SONAR_APP_IMAGE_NAME` | `my-app` | Image name used by `sonarqube-gradle.yml`. |
 

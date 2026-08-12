@@ -15,7 +15,7 @@ env:
   # Jenkins ${BUILD_NUMBER} equivalent
   BUILD_NUMBER: ${{ github.run_number }}
   IMAGE_NAME: ${{ vars.IMAGE_NAME || 'myapp' }}
-  REGISTRY: ${{ vars.DOCKER_REGISTRY }}
+  REGISTRY: ${{ vars.DOCKER_REGISTRY || 'registry.example.com' }}
 
 jobs:
   build-and-deploy:
