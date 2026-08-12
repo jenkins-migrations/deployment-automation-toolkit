@@ -1,0 +1,114 @@
+# Migrated from the root Jenkinsfile (scripted pipeline, node('node'))
+name: Node.js Build and Deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Jenkins ${BUILD_NUMBER} equivalent
+  BUILD_NUMBER: ${{ github.run_number }}
+  IMAGE_NAME: ${{ vars.IMAGE_NAME || 'myapp' }}
+  REGISTRY: ${{ vars.DOCKER_REGISTRY }}
+
+jobs:
+  build-and-deploy:
+    # Jenkins: node('node') -> ubuntu-latest hosted runner
+    runs-on: ubuntu-latest
+    steps:
+      # Jenkins stage('Checkout') -> checkout scm
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '20'
+
+      # Jenkins stage('Install Dependencies')
+      - name: Install dependencies
+        env:
+          NODE_ENV: development
+        run: |
+          node -v
+          npm -v
+          npm install
+
+      # Jenkins stage('Test')
+      - name: Test
+        env:
+          NODE_ENV: test
+        run: |
+          echo "Environment will be : ${NODE_ENV}"
+          npm test
+
+      # Jenkins: publishTestResults testResultsPattern: 'test-results.xml'
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-results
+          path: test-results.xml
+          if-no-files-found: warn
+
+      # Jenkins stage('Build')
+      - name: Build
+        env:
+          NODE_ENV: production
+        run: npm run build
+
+      # Jenkins: archiveArtifacts artifacts: 'dist/**/*', fingerprint: true
+      - name: Archive build artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dist
+          path: dist/**/*
+          if-no-files-found: warn
+
+      # Jenkins stage('Build Docker') / stage('Deploy') - push to registry
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+
+      - name: Log in to container registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.DOCKER_REGISTRY_USERNAME }}
+          password: ${{ secrets.DOCKER_REGISTRY_PASSWORD }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.run_number }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+
+      # Jenkins stage('Deploy') - kubectl rollout
+      - name: Deploy to Kubernetes
+        if: github.event_name != 'pull_request'
+        env:
+          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+        run: |
+          echo 'Deploy to server'
+          mkdir -p "${HOME}/.kube"
+          echo "${KUBE_CONFIG}" | base64 -d > "${HOME}/.kube/config"
+          chmod 600 "${HOME}/.kube/config"
+          kubectl set image deployment/"${IMAGE_NAME}" \
+            "${IMAGE_NAME}=${REGISTRY}/${IMAGE_NAME}:${BUILD_NUMBER}"
+
+      # Jenkins stage('Cleanup')
+      - name: Cleanup
+        if: always()
+        run: |
+          rm -f "${HOME}/.kube/config"
+          npm prune --production
+          docker system prune -f
