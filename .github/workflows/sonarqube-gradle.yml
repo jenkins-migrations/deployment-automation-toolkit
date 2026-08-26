@@ -1,0 +1,114 @@
+# Migrated from sonarqubegradle/Jenkinsfile (scripted pipeline)
+name: SonarQube Gradle Analysis
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Jenkins ${BUILD_NUMBER} equivalent
+  BUILD_NUMBER: ${{ github.run_number }}
+  IMAGE_NAME: ${{ vars.SONAR_APP_IMAGE_NAME || 'my-app' }}
+  REGISTRY: ${{ vars.DOCKER_REGISTRY || 'registry.example.com' }}
+
+jobs:
+  build-analyze-publish:
+    # Jenkins: node {} -> ubuntu-latest hosted runner
+    runs-on: ubuntu-latest
+    steps:
+      # Jenkins stage('Checkout')
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history improves SonarQube analysis relevancy
+          fetch-depth: 0
+
+      - name: Set up JDK
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+
+      # Jenkins stage('Build')
+      - name: Build
+        run: ./gradlew clean build
+
+      # Jenkins stage('Test')
+      - name: Test
+        run: ./gradlew test
+
+      # Jenkins: publishTestResults testResultsPattern: 'build/test-results/test/*.xml'
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gradle-test-results
+          path: build/test-results/test/*.xml
+          if-no-files-found: warn
+
+      # Jenkins stage('SonarQube Analysis') with withSonarQubeEnv('SonarQube')
+      - name: SonarQube analysis
+        env:
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          ./gradlew sonarqube \
+            -Dsonar.projectKey=my-project \
+            -Dsonar.projectName="My Project" \
+            -Dsonar.projectVersion="${BUILD_NUMBER}" \
+            -Dsonar.sources=src/main \
+            -Dsonar.tests=src/test \
+            -Dsonar.java.binaries=build/classes \
+            -Dsonar.coverage.jacoco.xmlReportPaths=build/reports/jacoco/test/jacocoTestReport.xml
+
+      # Jenkins stage('Quality Gate') with waitForQualityGate() and 10 minute timeout
+      - name: SonarQube quality gate
+        timeout-minutes: 10
+        uses: SonarSource/sonarqube-quality-gate-action@7a5fffe8e523c40e0c740b6bc2712ab503e52efa # v1.2.1
+        env:
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          scanMetadataReportFile: build/sonar/report-task.txt
+
+      # Jenkins stage('Package')
+      - name: Package
+        run: ./gradlew bootJar
+
+      # Jenkins: archiveArtifacts artifacts: 'build/libs/*.jar', fingerprint: true
+      - name: Archive JAR artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: jars
+          path: build/libs/*.jar
+          if-no-files-found: warn
+
+      # Jenkins stage('Docker Build') with docker.withRegistry(...)
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+
+      - name: Log in to container registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.DOCKER_REGISTRY_USERNAME }}
+          password: ${{ secrets.DOCKER_REGISTRY_PASSWORD }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.run_number }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
